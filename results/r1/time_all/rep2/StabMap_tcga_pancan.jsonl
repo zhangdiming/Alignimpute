@@ -1,0 +1,1 @@
+{"data": "data/tcga_pancan.npz", "topology": "natural", "mask_seed": 0, "method": "StabMap[all_noscale]", "kmeans_on": "l2", "seed": 0, "dim": 400, "n_scored": 10578, "n": 10578, "far_cell": 0.9756751185322614, "acc": 0.43335224049914917, "nmi": 0.4902085010372859, "ari": 0.2784990001109686}

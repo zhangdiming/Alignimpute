@@ -1,0 +1,1 @@
+{"data": "pbmc_mimitou", "topology": "natural", "seed": 0, "method": "L1", "d": 32, "p": 50, "ridge": 0.1, "std": false, "whiten": false, "tag": "", "acc": 0.5521547933157431, "nmi": 0.48362381083167894, "ari": 0.3009606223720089, "n_edges": 2, "n_components": 1}

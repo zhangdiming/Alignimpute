@@ -3,21 +3,21 @@ from pathlib import Path
 import numpy as np
 from scipy.stats import wilcoxon
 
+from .family_analysis import filled
+
 DS = [("handwritten", "HandWritten"), ("caltech101_7", "Caltech101-7"), ("caltech101_20", "Caltech101-20")]
-ALIGN, IMPUTE = ("S", "ALw", "L1"), ("Kimp", "Aimp", "LRimp")
+ALIGN, IMPUTE = ("S", "ALw", "L1"), ("Kimp", "Kimpn", "Aimp", "LRimp", "LRimpn")
 
 
-def per_seed(B, d, top):
+def per_seed(B, d, top, stem="star"):
     R = {}
     host = [json.loads(l) for f in sorted(glob.glob(str(B / f"host_{d}_{top}_s*.jsonl"))) for l in open(f)]
     aimp = [json.loads(l) for f in sorted(glob.glob(str(B / f"aimp_{d}_{top}_s*.jsonl"))) for l in open(f)]
     for v, name in (("A", "A"), ("C", "S"), ("ALw", "ALw")):
         R[name] = {r["seed"]: 100 * r["nmi"] for r in host if r["variant"] == v}
     R["Aimp"] = {r["seed"]: 100 * r["nmi"] for r in aimp if r["variant"] == "Aimp"}
-    R["Kimp"] = {r["seed"]: 100 * r["nmi"] for r in map(json.loads, open(B / f"kimp_{d}.jsonl")) if r["topology"] == top}
-    lr = {r["seed"]: 100 * r["nmi"] for f in sorted(glob.glob(str(B / f"lrimp_{d}_s*.jsonl"))) for r in map(json.loads, open(f)) if r["topology"] == top}
-    if lr:
-        R["LRimp"] = lr
+    F = filled(B.parent, f"bench_{d}", "chain") if top == "chain" else filled(B.parent, f"{stem}_{d}", "star", sub="star")
+    R.update({k: {s: 100 * x for s, x in v.items()} for k, v in F.items()})
     lin = [json.loads(l) for l in open(B / f"lin_{d}.jsonl")]
     for m in ("L1", "PCAcat"):
         R[m] = {r["seed"]: 100 * r["nmi"] for r in lin if r["topology"] == top and r["method"] == m}
@@ -34,13 +34,13 @@ def main():
     for d, dn in DS:
         row = {"dataset": dn}
         for top in ("chain", "star"):
-            R = per_seed(B if top == "chain" else BS, d, top); mean = {k: float(np.mean(list(v.values()))) for k, v in R.items()}
+            R = per_seed(B if top == "chain" else BS, d, top, "star" if BS == B else "starhub"); mean = {k: float(np.mean(list(v.values()))) for k, v in R.items()}
             ba = max(ALIGN, key=lambda m: mean[m]); bi = max((m for m in IMPUTE if m in mean), key=lambda m: mean[m])
             row[top] = {"mean": mean, "best_align": ba, "best_impute": bi, "gap": mean[ba] - mean[bi],
                         "gap_seeds": [R[ba][s] - R[bi][s] for s in range(10)]}
         dg = np.array(row["chain"]["gap_seeds"]) - np.array(row["star"]["gap_seeds"])
         row["gap_drop"] = float(dg.mean()); row["p"] = float(wilcoxon(dg).pvalue); out.append(row)
-    meths = ("A", "S", "ALw", "L1", "Aimp", "Kimp", "LRimp", "PCAcat")
+    meths = ("A", "S", "ALw", "L1", "Aimp", "Kimp", "Kimpn", "LRimp", "LRimpn", "PCAcat")
     print(f"{'dataset':15s} {'top':6s}" + "".join(f"{m:>8s}" for m in meths) + "   best align - best impute = gap")
     for r in out:
         for top in ("chain", "star"):

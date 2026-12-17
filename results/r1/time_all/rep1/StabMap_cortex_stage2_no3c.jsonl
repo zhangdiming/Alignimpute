@@ -1,0 +1,1 @@
+{"data": "data/cortex_stage2_no3c.npz", "topology": "natural", "mask_seed": 0, "method": "StabMap[all_noscale]", "kmeans_on": "l2", "seed": 0, "dim": 200, "n_scored": 2697, "n": 2697, "far_cell": 0.9090909090909091, "acc": 0.9154616240266963, "nmi": 0.7742736477456674, "ari": 0.7885331723956354}

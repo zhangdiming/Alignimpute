@@ -1,5 +1,5 @@
 from __future__ import annotations
-import argparse, json, time
+import argparse, json, os, time
 from pathlib import Path
 import numpy as np
 from .p0_handwritten import make_mask, obs_standardise
@@ -18,7 +18,12 @@ def main():
     ap.add_argument("--method", choices=["knn", "lowrank"], default="knn")
     ap.add_argument("--all-fits", action="store_true", help="lowrank: also score the fit at every value of the regularisation path")
     ap.add_argument("--save-pred", type=Path, default=None, help="directory for the cluster labels of every run")
+    ap.add_argument("--normalised", action="store_true", help="also cluster the filled-in views after the reduction that linear sync. uses (fields nmi_n, acc_n, ari_n)")
     a = ap.parse_args()
+    claim = a.out.with_name(a.out.name + ".claim")
+    if claim.exists():
+        print("claimed", a.out, flush=True); return
+    claim.parent.mkdir(parents=True, exist_ok=True); claim.write_text(os.environ.get("CUDA_VISIBLE_DEVICES", "default"))
     d = np.load(a.data); y = d["y"]; views = [d[f"X{i}"] for i in range(len([k for k in d.files if k.startswith("X")]))]
     raw_views = views
     if a.no_std:
@@ -57,7 +62,8 @@ def main():
                     from .lowrank import lowrank_impute
                     dims = [v.shape[1] for v in vr]
                     X0 = np.hstack([np.where(mask[:, [j]], v, 0.0) / np.sqrt(v.shape[1]) for j, v in enumerate(vr)])
-                    Xc, info, fits = lowrank_impute(X0, mask, dims, seed=seed, all_fits=a.all_fits)
+                    fast = os.environ.get("LR_SOLVER") == "warm"
+                    Xc, info, fits = lowrank_impute(X0, mask, dims, seed=seed, all_fits=a.all_fits, **(dict(fast=True, device=os.environ.get("LR_DEVICE", "cpu")) if fast else {}))
                     extra.update(info)
                     if fits:
                         by = {r: clustering_metrics(y, kmeans_np(F, K, seed=seed)[0]) for r, F in fits.items()}
@@ -66,12 +72,17 @@ def main():
                 m = clustering_metrics(y, lab)
                 rec = {"variant": "Kimp" if a.method == "knn" else "LRimp", "tag": a.tag, "topology": cfg, "seed": seed, "acc": m["acc"], "nmi": m.get("nmi"), "ari": m.get("ari"),
                        "k": a.k if a.method == "knn" else None, "obs_stats": a.obs_stats, "seconds": round(time.time() - t0, 2), **extra}
+                if a.normalised:
+                    from . import linsync
+                    from .run_settings import reduced_kmeans
+                    linsync.PRE.update(std=not a.no_std, whiten=False); labn = reduced_kmeans(Xc, [v.shape[1] for v in vr], K, seed); r = clustering_metrics(y, labn); rec.update({k + "_n": r[k] for k in ("nmi", "acc", "ari")})
                 if a.method == "lowrank":
                     import torch
                     rec["device"] = "cuda" if torch.cuda.is_available() else "cpu"
                 if a.save_pred is not None:
                     a.save_pred.mkdir(parents=True, exist_ok=True)
                     np.save(a.save_pred / f"{rec['variant']}_{a.data.stem}_{cfg}_s{seed}.npy", lab.astype(np.int16))
+                    if a.normalised: np.save(a.save_pred / f"{rec['variant']}n_{a.data.stem}_{cfg}_s{seed}.npy", labn.astype(np.int16))
                 fo.write(json.dumps(rec) + "\n"); fo.flush()
                 print(cfg, seed, round(m["acc"], 4), flush=True)
 

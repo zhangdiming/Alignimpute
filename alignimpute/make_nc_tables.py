@@ -17,7 +17,7 @@ REAL_CANON = [("cortex_stage2", "Cortex 6"), ("cortex_stage2_no3c", "Cortex 5"),
 REAL = [("pbmc_mimitou", "PBMC"), ("bmmc_site1", "BMMC"), ("tcga_pancan", "PanCan"), ("cortex_stage2_no3c", "Cortex 5"),
         ("cortex_stage2", "Cortex 6"), ("tcga_legacy9", "TCGA 9")]
 ROWS = [("No graph alignment", [("Unaligned consensus", "PCAcat"), ("Contrastive host", "A")]),
-        ("Imputation", [("kNN imputation + $k$-means", "Kimp"), ("Low-rank imputation + $k$-means", "LRimp"), ("Host on imputed views", "Aimp"), ("RecFormer", "RecFormer")]),
+        ("Imputation", [("kNN imputation + $k$-means", "Kimp"), ("kNN imputation + fusion step", "Kimpn"), ("Low-rank imputation + $k$-means", "LRimp"), ("Low-rank imputation + fusion step", "LRimpn"), ("Host on imputed views", "Aimp"), ("RecFormer", "RecFormer")]),
         ("Deep IMVC", [("FreeCSL", "FreeCSL"), ("DVIMC", "DVIMC"), ("GHICMC", "GHICMC")]),
         ("Alignment", [("StabMap", "StabMap"), ("Joint WP, in loop", "Cwp"), ("Host, in-loop sync.", "S"), ("Linear graph sync.", "L1"),
                        ("Linear-sync first assignment", "ALw")])]
@@ -33,7 +33,7 @@ def table_real(B, key):
     RAW = FA.real_settings(B, key, raw=True); SD = {g: {v: 100 * np.std(list(d.values()), ddof=1) if len(d) > 1 else float("nan") for v, d in RAW[("real", g)][0].items()} for g, _ in REAL}
     best = {g: max(v for v in V[g].values() if v == v) for g, _ in REAL}
     L = [r"\begin{table}[!htbp]",
-         rf"\caption{{Real co-observation graphs ({key.upper()} $\times100$; ten seeds for the methods of our framework (five for the trained hosts on PanCan) and for low-rank imputation, five for the published deep IMVC methods; StabMap, linear graph synchronisation and kNN imputation are deterministic up to the $k$-means seed). $\pm$: standard deviation over seeds. Bold: best mean per column; --: not run (joint WP is too slow beyond about 5\,000 instances); OOM: out of memory on an 80\,GB GPU. Bottom: label-free descriptors of each graph.}}",
+         rf"\caption{{Real co-observation graphs ({key.upper()} $\times100$; ten seeds for the methods of our framework (five for the trained hosts on PanCan) and for kNN and low-rank imputation, five for the published deep IMVC methods; StabMap, linear graph synchronisation and kNN imputation are deterministic up to the $k$-means seed). Fusion step: the filled-in views are reduced and scaled like the views of linear graph synchronisation before $k$-means (Section~{'\\ref*{M-sec:fusion}' if key == 'acc' else '\\ref{sec:fusion}'}). $\pm$: standard deviation over seeds. Bold: best mean per column; --: not run (joint WP is too slow beyond about 5\,000 instances); OOM: out of memory on an 80\,GB GPU. Bottom: label-free descriptors of each graph.}}",
          rf"\label{{tab:real{key}}}", r"\centering\footnotesize\setlength{\tabcolsep}{2pt}", r"\begin{tabular}{l" + "c" * len(REAL) + "}", r"\toprule",
          "Method & " + " & ".join(n for _, n in REAL) + r"\\", r"\midrule"]
     for fam, rows in ROWS:
@@ -50,14 +50,15 @@ def table_real(B, key):
                 cells.append(s)
             L.append(r"\hspace{0.6em}" + name + " & " + " & ".join(cells) + r"\\")
         L.append(r"\midrule")
-    for name, k, fmt in (("hub coverage", "hub_cov", "{:.2f}"), ("diameter", "diameter", "{:.0f}"), ("imputability", "imputability", "{:.2f}")):
+    for name, k, fmt in (("hub coverage", "hub_cov", "{:.2f}"), ("diameter", "diameter", "{:.0f}")):
         L.append(r"\textit{" + name + "} & " + " & ".join(fmt.format(diag[g][k]) for g, _ in REAL) + r"\\")
     L += [r"\bottomrule", r"\end{tabular}", r"\end{table}"]
     return wrap(L)
 
 
 UALIGN = ("L1", "ALw", "S")
-UIMPUTE = ("Kimp", "LRimp")
+UIMPUTE = FA.KM4
+NOSTEP = ("Kimpn", "LRimpn")
 
 
 def rows_all(B):
@@ -65,30 +66,44 @@ def rows_all(B):
     out = []
     for (kind, name), (r, dg) in S.items():
         ba, bi = FA.best(r, FA.ALIGN), FA.best(r, FA.IMPUTE)
-        ugap = max(r[k] for k in UALIGN) - max(r[k] for k in UIMPUTE)
-        out.append(dict(kind=kind, name=name, gap=ba[0] - bi[0], ugap=ugap, ba=ba, bi=bi, r=r, **dg))
+        ugap, ugap0 = (max(r[k] for k in UALIGN) - max(r[k] for k in UIMPUTE if k not in no) for no in ((), NOSTEP))
+        bi0 = FA.best(r, [k for k in FA.IMPUTE if k not in NOSTEP])
+        out.append(dict(kind=kind, name=name, gap=ba[0] - bi[0], gap0=ba[0] - bi0[0], ugap=ugap, ugap0=ugap0, ba=ba, bi=bi, bi0=bi0, r=r, **dg))
     return out
 
 
 NAMES = {"L1": "linear sync.", "StabMap": "StabMap", "ALw": "lin.-sync. first assignment", "S": "host, in-loop sync.", "Cwp": "joint WP", "A2": "joint WP (post hoc)",
-         "Kimp": "kNN imputation", "LRimp": "low-rank imputation", "Aimp": "host on imputed views", "RecFormer": "RecFormer"}
+         "Kimp": "kNN", "Kimpn": "kNN, fusion step", "LRimp": "low-rank", "LRimpn": "low-rank, fusion step", "Aimp": "host on imputed views", "RecFormer": "RecFormer"}
 DSN = {"handwritten": "HandWritten", "caltech101_7": "Caltech101-7", "caltech101_20": "Caltech101-20"}
 
 
+def rule_rows(B):
+    from .rule import choose, retro
+    out = {}
+    for s in retro(B):
+        if s["kind"] in ("real", "bench"): m = choose(s)[1]; out[s["kind"], s["name"]] = (m, s["nmi"][m], s["h"], s["r"])
+    return out
+
+
+def gap_rows(B):
+    order = {g: i for i, (g, _) in enumerate(REAL)}; X = rows_all(B); return sorted([x for x in X if x["kind"] == "real"], key=lambda x: order[x["name"]]) + [x for x in X if x["kind"] == "bench"]
+
+
 def table_gap(B):
-    order = {g: i for i, (g, _) in enumerate(REAL)}
-    R = sorted([x for x in rows_all(B) if x["kind"] == "real"], key=lambda x: order[x["name"]]) + [x for x in rows_all(B) if x["kind"] == "bench"]
+    R = gap_rows(B); U = rule_rows(B); names = dict(REAL)
     L = [r"\begin{table}[!htbp]",
-         r"\caption{Best alignment method against best imputation method (NMI $\times100$) on the real graphs and the benchmark chains and 5\% thin edges, with label-free descriptors of each setting. Gap: alignment minus imputation.}",
-         r"\label{tab:gap}", r"\centering\footnotesize\setlength{\tabcolsep}{3pt}", r"\begin{tabular}{l l c l c r c c c}", r"\toprule",
-         r"Setting & best alignment & & best imputation & & gap & hub & diam. & imput.\\", r"\midrule"]
-    names = dict(REAL)
+         r"\caption{Left: best alignment method against best imputation method (NMI $\times100$), chosen per setting with labels. The imputation candidates include kNN and low-rank imputation with and without the fusion step (Section~\ref{sec:fusion}). Gap: best alignment minus best imputation, and the same gap when the step is not available to imputation. Middle: three choices that use no labels, linear graph synchronisation, low-rank imputation with the step, and the rule of Section~\ref{sec:rule}. Right: hub coverage $h$, predictability $r$ of the other views from the hub, and diameter.}",
+         r"\label{tab:gap}", r"\centering\footnotesize\setlength{\tabcolsep}{2.5pt}", r"\begin{tabular}{@{}l lc lc rr ccc ccc@{}}", r"\toprule",
+         r" & \multicolumn{6}{c}{best method of each family, chosen with labels} & \multicolumn{3}{c}{chosen without labels} & & &\\", r"\cmidrule(lr){2-7}\cmidrule(lr){8-10}",
+         r" & \multicolumn{2}{c}{alignment} & \multicolumn{2}{c}{imputation} & \multicolumn{2}{c}{gap} & linear & low-rank & rule & & &\\", r"\cmidrule(lr){2-3}\cmidrule(lr){4-5}\cmidrule(lr){6-7}",
+         r"Setting & method & NMI & method & NMI & & no step & sync. & with step & & $h$ & $r$ & diam.\\", r"\midrule"]
     for x in R:
         if x["kind"] == "real":
             nm = names[x["name"]]
         else:
             d, t = x["name"].rsplit("_", 1); nm = DSN[d] + (" chain" if t == "chain" else " thin")
-        L.append(f"{nm} & {NAMES[x['ba'][1]]} & {x['ba'][0]:.1f} & {NAMES[x['bi'][1]]} & {x['bi'][0]:.1f} & {x['gap']:+.1f} & {x['hub_cov']:.2f} & {x['diameter']:.0f} & {x['imputability']:.2f}" + r"\\")
+        u = U[x["kind"], x["name"]]
+        L.append(f"{nm} & {NAMES[x['ba'][1]]} & {x['ba'][0]:.1f} & {NAMES[x['bi'][1]]} & {x['bi'][0]:.1f} & ${x['gap']:+.1f}$ & ${x['gap0']:+.1f}$ & {x['r']['L1']:.1f} & {x['r']['LRimpn']:.1f} & {u[1]:.1f} & {x['hub_cov']:.2f} & {u[3]:.2f} & {x['diameter']:.0f}" + r"\\")
         if x["kind"] == "real" and x["name"] == REAL[-1][0]:
             L.append(r"\midrule")
     L += [r"\bottomrule", r"\end{tabular}", r"\end{table}"]
@@ -98,7 +113,7 @@ def table_gap(B):
 def stats(B):
     R = rows_all(B); out = []
     def macro(name, val): out.append(rf"\newcommand{{\{name}}}{{{val}}}")
-    groups = {"Real": (("real",), "gap"), "RealBench": (("real", "bench"), "gap"), "Uni": (("real", "bench", "shift"), "ugap")}
+    groups = {"Real": (("real",), "gap"), "RealBench": (("real", "bench"), "gap"), "Uni": (("real", "bench", "shift"), "ugap"), "RealBenchNs": (("real", "bench"), "gap0"), "UniNs": (("real", "bench", "shift"), "ugap0")}
     for gname, (kinds, gk) in groups.items():
         X = [x for x in R if x["kind"] in kinds and x[gk] == x[gk] and "imputability" in x]
         macro(f"n{gname}", len(X))
@@ -114,7 +129,7 @@ def stats(B):
     meths = [v for _, rs in ROWS for _, v in rs]
     nb = 2000
     def boot(paired):
-        rng = np.random.default_rng(0); mx = {v: [] for v in meths}; l1best = 0; boot.fallback = 0; boot.fbres = 0
+        rng = np.random.default_rng(0); mx = {v: [] for v in meths}; first = {v: 0 for v in meths}; boot.fallback = 0; boot.fbres = 0
         for _ in range(nb):
             M = {}; fb = 0
             for g in gs:
@@ -133,14 +148,13 @@ def stats(B):
             bests = {g: max(M[g].values()) for g in gs}
             cur = {v: max(bests[g] - M[g][v] for g in gs if v in M[g]) for v in meths if any(v in M[g] for g in gs)}
             for v, c in cur.items(): mx[v].append(c)
-            l1best += min(cur, key=cur.get) == "L1"
-        return mx, l1best
+            first[min(cur, key=cur.get)] += 1
+        return mx, first
     for tag, paired in (("", True), ("Ind", False)):
-        mx, l1best = boot(paired)
-        lo, hi = np.percentile(mx["L1"], [2.5, 97.5]); macro(f"lOneMaxLo{tag}", f"{lo:.1f}"); macro(f"lOneMaxHi{tag}", f"{hi:.1f}")
-        macro(f"lOneMostRobust{tag}", f"{100 * l1best / nb:.0f}")
+        mx, first = boot(paired); print("bootstrap, first by largest shortfall", tag, {v: n for v, n in first.items() if n})
+        for v, k in (("L1", "lOne"), ("LRimpn", "lrStep")): lo, hi = np.percentile(mx[v], [2.5, 97.5]); macro(f"{k}MaxLo{tag}", f"{lo:.1f}"); macro(f"{k}MaxHi{tag}", f"{hi:.1f}"); macro(f"{k}MostRobust{tag}", f"{100 * first[v] / nb:.0f}")
         if paired: macro("bootFallbackRes", boot.fbres); macro("bootFallback", boot.fallback); macro("bootN", f"{nb:,}".replace(",", r"\,"))
-        lo2 = min(np.percentile(mx[v], 2.5) for v in meths if v != "L1" and mx[v]); macro(f"otherMaxLo{tag}", f"{lo2:.1f}")
+        lo2 = min(np.percentile(mx[v], 2.5) for v in meths if v not in ("L1", "LRimpn") and mx[v]); macro(f"otherMaxLo{tag}", f"{lo2:.1f}")
     rng = np.random.default_rng(0)
     def src(x):
         n = x["name"]
@@ -162,34 +176,38 @@ def stats(B):
                 vals = [x[k] for x in pick]
                 if len(set(vals)) > 1: rs.append(spearmanr(vals, [x[gk] for x in pick])[0])
             lo, hi = np.nanpercentile(rs, [2.5, 97.5]); macro(f"ci{kn}{gname}", f"$[{lo:+.2f}, {hi:+.2f}]$"); ci[kn + gname] = (lo, hi)
-    assert [k for k, (lo, hi) in ci.items() if lo <= 0 <= hi] == ["HubRealBenchM"], ci
+    assert {k for k, (lo, hi) in ci.items() if lo <= 0 <= hi} == {"HubRealBench", "HubRealBenchM", "HubUniM", "NonedgeRealBenchM", "DiamRealBenchM"}, ci
     M = aw_means(B); rg = {d: max(m) - min(m) for d, m in M.items()}
     macro("awRangeTcga", f"{rg['tcga_legacy9']:.2f}"); macro("awRangeHW", f"{rg['handwritten']:.1f}")
     macro("awRangeOther", f"{max(v for d, v in rg.items() if d not in ('tcga_legacy9', 'handwritten')):.1f}")
     X = [x for x in R if x["kind"] in ("real", "bench") and x["gap"] == x["gap"]]
     lo = [x for x in X if x["hub_cov"] < 0.9]; hi = [x for x in X if x["hub_cov"] >= 0.9]
-    macro("nLowHub", len(lo)); macro("nHighHub", len(hi))
+    macro("nLowHub", len(lo)); macro("nHighHub", len(hi)); assert (len(lo), len(hi)) == (8, 4), "the abstract spells these numbers out"
     macro("hubLowMax", f"{np.ceil(1000 * max(x['hub_cov'] for x in lo)) / 1000:.3f}"); macro("hubHighMin", f"{np.floor(1000 * min(x['hub_cov'] for x in hi)) / 1000:.3f}")
     assert max(x["hub_cov"] for x in lo) < 0.8, [x["hub_cov"] for x in lo]
-    macro("gapLowLo", f"{min(x['gap'] for x in lo):.1f}"); macro("gapLowHi", f"{max(x['gap'] for x in lo):.1f}")
-    macro("gapHighLo", f"${min(x['gap'] for x in hi):+.1f}$"); macro("gapHighHi", f"${max(x['gap'] for x in hi):+.1f}$")
+    sg = lambda v: f"${v:+.1f}$"
+    for tag, gk in (("", "gap"), ("Ns", "gap0")):
+        macro(f"gapLowLo{tag}", sg(min(x[gk] for x in lo))); macro(f"gapLowHi{tag}", sg(max(x[gk] for x in lo))); macro(f"nLowPos{tag}", sum(x[gk] > 0 for x in lo))
+        macro(f"gapHighLo{tag}", sg(min(x[gk] for x in hi))); macro(f"gapHighHi{tag}", sg(max(x[gk] for x in hi)))
+        rl = [x for x in X if x["kind"] == "real"]; macro(f"gapRealAbs{tag}", f"{max(abs(x[gk]) for x in rl):.1f}"); macro(f"nRealImp{tag}", sum(x[gk] < 0 for x in rl))
+        for g, t in (("cortex_stage2", "Six"), ("cortex_stage2_no3c", "Five")): macro(f"gapCortex{t}{tag}", f"{abs(next(x[gk] for x in rl if x['name'] == g)):.1f}"); sgn = next(x[gk] for x in rl if x["name"] == g); assert (sgn > 0) == (tag == "Ns"), "the cortex graphs change sides with the step"
     _, SH, H = star_rows(B)
     drops = [r["gap_drop"] for r in SH]; ps = [r["p"] for r in SH]; gaps = {r["dataset"]: r["star"]["gap"] for r in SH}
     macro("starDropLo", f"{min(drops):.1f}"); macro("starDropHi", f"{max(drops):.1f}"); macro("starPMax", f"{max(ps):.3f}")
     macro("starGapHW", f"${gaps['HandWritten']:+.1f}$"); macro("starGapCalLo", f"{min(gaps['Caltech101-7'], gaps['Caltech101-20']):.1f}")
     macro("starGapCalHi", f"{max(gaps['Caltech101-7'], gaps['Caltech101-20']):.1f}")
-    S0 = json.load(open(B / "star/summary.json")); g0 = {r["dataset"]: r["star"]["gap"] for r in S0}
+    S0 = json.load(open(B / "star/summary_r1.json")); g0 = {r["dataset"]: r["star"]["gap"] for r in S0}
     macro("starWeakCalLo", f"{min(g0['Caltech101-7'], g0['Caltech101-20']):.1f}"); macro("starWeakCalHi", f"{max(g0['Caltech101-7'], g0['Caltech101-20']):.1f}")
     O = obs_sens(B)
     macro("obsMaxChange", f"{O['max_change']:.1f}"); macro("obsGapLo", f"${O['gap_lo']:+.1f}$"); macro("obsGapHi", f"${O['gap_hi']:+.1f}$")
     macro("obsSignKept", f"{O['sign_kept']}"); macro("obsCells", f"{O['cells']}")
     macro("groupList", ", ".join(sorted({src(x) for x in R})).replace("_", r"\_"))
-    sh = [x for x in R if x["kind"] == "shift"]
-    macro("shiftAlignWins", sum(x["gap"] > 0 for x in sh)); macro("shiftN", len(sh)); macro("shiftGap", f"{np.mean([x['gap'] for x in sh]):+.1f}")
+    sh = [x for x in R if x["kind"] == "shift"]; macro("shiftN", len(sh))
+    for tag, gk in (("", "gap"), ("Ns", "gap0")): macro(f"shiftAlignWins{tag}", sum(x[gk] > 0 for x in sh)); macro(f"shiftGap{tag}", f"{np.mean([x[gk] for x in sh]):.1f}")
     return out
 
 
-def table_regret(B, key="nmi"):
+def regret(B, key="nmi"):
     S = FA.real_settings(B, key); V = {g: S[("real", g)][0] for g, _ in REAL}
     best = {g: max(v for v in V[g].values() if v == v) for g, _ in REAL}
     res = []
@@ -197,20 +215,23 @@ def table_regret(B, key="nmi"):
         for name, v in rows:
             r = [best[g] - V[g][v] for g, _ in REAL if V[g].get(v, float("nan")) == V[g].get(v, float("nan"))]
             res.append((fam, name, v, len(r), float(np.mean(r)) if r else float("nan"), float(np.max(r)) if r else float("nan")))
+    return res
+
+
+def table_regret(B):
+    Q = ("nmi", "ari", "acc"); D = {q: {r[2]: r for r in regret(B, q)} for q in Q}
     L = [r"\begin{table}[!htbp]",
-         rf"\caption{{Shortfall to the best method of each real graph ({key.upper()} $\times100$): mean and largest over the real graphs on which a method ran (of six).}}",
-         rf"\label{{tab:regret}}", r"\centering\small", r"\begin{tabular}{l c c c}", r"\toprule", r"Method & graphs & mean shortfall & largest shortfall\\", r"\midrule"]
-    for fam, name, v, n, mu, mx in sorted(res, key=lambda t: t[5]):
-        L.append(f"{name} & {n} & {mu:.1f} & {mx:.1f}" + r"\\")
-    L += [r"\bottomrule", r"\end{tabular}", r"\end{table}"]
-    return L, res
+         r"\caption{Shortfall to the best method of each real setting (points $\times100$) by NMI, ARI and ACC: mean and largest over the settings on which a method ran (of six). Sorted by the largest shortfall in NMI.}",
+         r"\label{tab:regret}", r"\centering\footnotesize", r"\resizebox{\textwidth}{!}{\begin{tabular}{@{}lc rr rr rr@{}}", r"\toprule", r" & & \multicolumn{2}{c}{NMI} & \multicolumn{2}{c}{ARI} & \multicolumn{2}{c}{ACC}\\", r"\cmidrule(lr){3-4}\cmidrule(lr){5-6}\cmidrule(l){7-8}", r"Method & settings & mean & largest & mean & largest & mean & largest\\", r"\midrule"]
+    for v, r in sorted(D["nmi"].items(), key=lambda t: t[1][5]): L.append(f"{r[1]} & {r[3]} & " + " & ".join(f"{D[q][v][4]:.1f} & {D[q][v][5]:.1f}" for q in Q) + r"\\")
+    return L + [r"\bottomrule", r"\end{tabular}}", r"\end{table}"]
 
 
 def table_benchfam(B, key="nmi"):
     S = FA.bench_settings(B, key); O = old_baselines(B, key)
     cols = [(d, t) for d in ("handwritten", "caltech101_7", "caltech101_20") for t in ("chain", "thin05")]
     rows = [("No graph alignment", [("Unaligned consensus", "PCAcat"), ("Contrastive host", "A")]),
-            ("Imputation", [("kNN imputation + $k$-means", "Kimp"), ("Low-rank imputation + $k$-means", "LRimp"), ("Host on imputed views", "Aimp"), ("RecFormer", "RecFormer")]),
+            ("Imputation", [("kNN imputation + $k$-means", "Kimp"), ("kNN imputation + fusion step", "Kimpn"), ("Low-rank imputation + $k$-means", "LRimp"), ("Low-rank imputation + fusion step", "LRimpn"), ("Host on imputed views", "Aimp"), ("RecFormer", "RecFormer")]),
             ("Deep IMVC", [("MVP", "MVP"), ("CPSPAN", "CPSPAN"), ("CPM-Nets", "CPM-Nets"), ("DIMVC", "DIMVC"), ("TreeEIC", "TreeEIC"),
                            ("FreeCSL", "FreeCSL"), ("DVIMC", "DVIMC"), ("GHICMC", "GHICMC")]),
             ("Alignment", [("StabMap", "StabMap"), ("Joint WP, in loop", "Cwp"), ("Host, in-loop sync.", "S"), ("Linear graph sync.", "L1"),
@@ -243,7 +264,7 @@ def table_benchfam(B, key="nmi"):
 SHIFT_M = [("L1", "Linear graph sync."), ("ALw", "Linear-sync first assignment"), ("CLw", "Lin.-sync first assignment, in-loop sync."), ("S", "Host, in-loop sync."),
            ("B", "Host, post-hoc sync."), ("A", "Contrastive host"), ("Apl", "Host, deferred first assignment"), ("Anp", "Host, no prototypes"),
            ("Cwp", "Joint WP, in loop"), ("Cwpnp", "Joint WP, in loop, no proto."), ("A2", "Joint WP, post hoc"), ("A2np", "Joint WP, post hoc, no proto."),
-           ("Kimp", "kNN imputation + $k$-means"), ("LRimp", "Low-rank imputation + $k$-means"), ("PCAcat", "Unaligned consensus")]
+           ("Kimp", "kNN imputation + $k$-means"), ("Kimpn", "kNN imputation + fusion step"), ("LRimp", "Low-rank imputation + $k$-means"), ("LRimpn", "Low-rank imputation + fusion step"), ("PCAcat", "Unaligned consensus")]
 
 
 def shift_cells(B, key):
@@ -254,14 +275,12 @@ def shift_cells(B, key):
             for lv in ("a1", "a03", "s05", "s1", "b03"):
                 R = L_(B / f"st2/shift_{d}_{lv}_{top}.jsonl"); W = Ls_(B / f"st2/shiftwp_{d}_{lv}_{top}_s*.jsonl")
                 A2 = [r for r in L_(B / f"st2/a2_shift_{d}_{lv}.jsonl") if r.get("topology") == topo and r.get("variant") == "alaux_A2"]
-                K = [r for r in L_(B / f"st2/shiftk_{d}_{lv}.jsonl") if r.get("topology") == topo]
                 PH = [r for r in L_(B / "st2/posthoc_shift.jsonl") if r["dataset"] == d and r["level"] == lv and r["topology"] == topo]
                 N = Ls_(B / f"ifE/shift_{d}_{lv}_{top}_s*.jsonl"); LS = L_(B / f"linshift/{d}_{tt}_{lv}.jsonl")
                 c = {"ALw": sd_(N, "ALw", key), "CLw": sd_(N, "CLw", key), "S": sd_(R, "C" if top == "chain" else "Cthin", key),
                      "A": sd_(R, "A", key), "Anp": sd_(R, "Anp", key), "Apl": sd_(R, "Apl", key), "Cwp": sd_(W, "Cwp", key), "Cwpnp": sd_(W, "Cwpnp", key),
                      "A2": {r["seed"]: r[key] for r in A2 if r.get("host") == "A"}, "A2np": {r["seed"]: r[key] for r in A2 if r.get("host") == "Anp"},
-                     "Kimp": {r["seed"]: r[key] for r in K}, "B": {r["seed"]: r[key] for r in PH},
-                     "LRimp": {r["seed"]: r[key] for r in Ls_(B / f"eswa/lrimp_shift_{d}_{lv}_s*.jsonl") if r["topology"] == topo},
+                     "B": {r["seed"]: r[key] for r in PH}, **FA.filled(B, f"shift_{d}_{lv}", topo, key),
                      "L1": {r["seed"]: r[key] for r in LS if r["method"] == "L1"}, "PCAcat": {r["seed"]: r[key] for r in LS if r["method"] == "PCAcat"}}
                 cells.append(c)
     return [c for c in cells if all(len(c[k]) >= 10 for k, _ in SHIFT_M)]
@@ -326,11 +345,11 @@ def obs_sens(B):
             "sign_kept": sum((r["gap_obs"] > 0) == (r["gap_all"] > 0) for r in R)}
 
 
-STARM = {"S": "host, sync.", "ALw": "lin.-sync. host", "L1": "linear sync.", "Kimp": "kNN imp.", "LRimp": "low-rank imp.", "Aimp": "host, imputed"}
+STARM = {"S": "host, sync.", "ALw": "lin.-sync. host", "L1": "linear sync.", "Kimp": "kNN", "Kimpn": "kNN, fusion step", "LRimp": "low-rank", "LRimpn": "low-rank, fusion step", "Aimp": "host, imputed"}
 
 
 def star_rows(B):
-    S0 = json.load(open(B / "star/summary.json")); SH = json.load(open(B / "star_hub/summary.json")); H = json.load(open(B / "star_hub/hub_choice.json"))
+    S0 = json.load(open(B / "star/summary_r1.json")); SH = json.load(open(B / "star_hub/summary_r1.json")); H = json.load(open(B / "star_hub/hub_choice.json"))
     keys = {"HandWritten": "handwritten", "Caltech101-7": "caltech101_7", "Caltech101-20": "caltech101_20"}
     rows = []
     for r0, rh in zip(S0, SH):
@@ -345,8 +364,8 @@ def star_rows(B):
 def table_star(B):
     rows, _, _ = star_rows(B)
     L = [r"\begin{table}[!htbp]",
-         r"\caption{Controlled topology on the same benchmarks (NMI $\times100$, ten seeds, one GPU): every instance observes two views, arranged as a chain or as a star whose hub view is observed on every instance. The hub is view 1 of the files or the view that best predicts the other views (label-free, \ref{app:protocol}). Alignment and imputation: the best method of each family. Host, sync.: host with in-loop synchronisation; lin.-sync. host: host with a linear-sync first assignment; kNN imp.: kNN imputation; host, imputed: host on imputed views. Gap: best alignment minus best imputation; change: gap of the chain minus gap of the star, paired over seeds (Wilcoxon $p$).}",
-         r"\label{tab:star}", r"\centering\footnotesize\setlength{\tabcolsep}{2pt}", r"\begin{tabular}{l l l c l c r r}", r"\toprule",
+         r"\caption{Controlled topology on the same benchmarks (NMI $\times100$, ten seeds, one GPU): every instance observes two views, arranged as a chain or as a star whose hub view is observed on every instance. The hub is view 1 of the files or the view that best predicts the other views (label-free, \ref{app:protocol}). Alignment and imputation: the best method of each family; kNN and low-rank imputation are candidates with and without the common fusion step. Host, sync.: host with in-loop synchronisation; lin.-sync. host: host with a linear-sync first assignment; host, imputed: host on imputed views. Gap: best alignment minus best imputation; change: gap of the chain minus gap of the star, paired over seeds (Wilcoxon $p$).}",
+         r"\label{tab:star}", r"\centering\footnotesize\setlength{\tabcolsep}{2pt}", r"\resizebox{\textwidth}{!}{\begin{tabular}{@{}l l l c l c r r@{}}", r"\toprule",
          r"Dataset & Topology & alignment & & imputation & & gap & change ($p$)\\", r"\midrule"]
     last = None
     for ds, top, t, drop, p in rows:
@@ -354,7 +373,7 @@ def table_star(B):
         ch = "" if drop is None else f"${drop:+.1f}$ ({p:.3f})"
         L.append(f"{ds if ds != last else ''} & {top} & {STARM[t['best_align']]} & {t['mean'][t['best_align']]:.1f} & {STARM[t['best_impute']]} & {t['mean'][t['best_impute']]:.1f} & ${t['gap']:+.1f}$ & {ch}" + r"\\")
         last = ds
-    L += [r"\bottomrule", r"\end{tabular}", r"\end{table}"]
+    L += [r"\bottomrule", r"\end{tabular}}", r"\end{table}"]
     return L
 
 
@@ -421,9 +440,8 @@ def tuned_rows(B):
         if x["kind"] not in ("real", "bench"):
             continue
         r = x["r"]; kk = kimp_by_k(B, x["kind"], x["name"]); lam, lr = lrimp_by_lam(B, x["kind"], x["name"])
-        tuned = max([max(kk.values()), max(lam.values())] + [r[v] for v in ("Aimp", "RecFormer") if r.get(v, float("nan")) == r.get(v, float("nan"))])
-        fixed = r["L1"] - max(r["Kimp"], r["LRimp"])
-        out.append(dict(x, kk=kk, lam=lam, lr=lr, tuned=tuned, gap_tuned=x["ba"][0] - tuned, fixed=fixed))
+        tuned = max([max(kk.values()), max(lam.values()), x["bi"][0]])
+        out.append(dict(x, kk=kk, lam=lam, lr=lr, tuned=tuned, gap_tuned=x["ba"][0] - tuned, fixed=r["L1"] - max(r[k] for k in UIMPUTE)))
     return out
 
 
@@ -431,17 +449,16 @@ def table_tuned(B):
     order = {g: i for i, (g, _) in enumerate(REAL)}; names = dict(REAL)
     R = tuned_rows(B); R = sorted([x for x in R if x["kind"] == "real"], key=lambda x: order[x["name"]]) + [x for x in R if x["kind"] == "bench"]
     L = [r"\begin{table}[!htbp]",
-         r"\caption{Strength of the imputation family (NMI $\times100$, ten seeds). kNN imputation with $k$ neighbours ($k=10$ in all other tables); low-rank imputation with the regularisation chosen without labels (label-free) and the best point of its regularisation path chosen with labels (best $\lambda$); best alignment as in Table~\ref{tab:gap}. Gap: best alignment minus best imputation, with the imputation candidates of Table~\ref{tab:gap} and low-rank imputation (label-free), or with kNN and low-rank imputation at their label-chosen settings and the host on imputed views and RecFormer in their fixed configurations (tuned). Fixed: linear graph synchronisation minus the better of label-free kNN and low-rank imputation, the better of the two taken per setting.}",
-         r"\label{tab:tuned}", r"\centering\footnotesize\setlength{\tabcolsep}{2.5pt}", r"\begin{tabular}{l cccc cc c rrr}", r"\toprule",
-         r" & \multicolumn{4}{c}{kNN imputation, $k=$} & \multicolumn{2}{c}{low-rank imputation} & & \multicolumn{3}{c}{gap}\\",
-         r"\cmidrule(lr){2-5}\cmidrule(lr){6-7}\cmidrule(lr){9-11}",
-         r"Setting & 5 & 10 & 20 & 50 & label-free & best $\lambda$ & alignment & label-free & tuned & fixed\\", r"\midrule"]
+         r"\caption{kNN and low-rank imputation at other settings (NMI $\times100$, ten seeds). Without the fusion step: kNN imputation with $k$ neighbours ($k=10$ in all other tables), and the best point of the regularisation path of low-rank imputation, chosen with labels (first version of the solver, Section~\ref{supp:methods}). With the step: $k=10$ and the regularisation chosen without labels. Gap: best alignment minus the best of the columns to its left, of the host on imputed views and of RecFormer. Linear: linear graph synchronisation minus the best of kNN and low-rank imputation with and without the step, all label-free.}",
+         r"\label{tab:tuned}", r"\centering\footnotesize\setlength{\tabcolsep}{3pt}", r"\begin{tabular}{@{}l cccc c cc c rr@{}}", r"\toprule",
+         r" & \multicolumn{5}{c}{without the step} & \multicolumn{2}{c}{with the step} & & &\\", r"\cmidrule(lr){2-6}\cmidrule(lr){7-8}",
+         r"Setting & $k=5$ & 10 & 20 & 50 & low-rank, best $\lambda$ & kNN & low-rank & alignment & gap & linear\\", r"\midrule"]
     for x in R:
         if x["kind"] == "real":
             nm = names[x["name"]]
         else:
             d, t = x["name"].rsplit("_", 1); nm = DSN[d] + (" chain" if t == "chain" else " thin")
-        L.append(nm + " & " + " & ".join(f"{x['kk'][k]:.1f}" for k in KS) + f" & {x['lr']:.1f} & {max(x['lam'].values()):.1f} & {x['ba'][0]:.1f} & {x['gap']:+.1f} & {x['gap_tuned']:+.1f} & {x['fixed']:+.1f}" + r"\\")
+        L.append(nm + " & " + " & ".join(f"{x['kk'][k]:.1f}" for k in KS) + f" & {max(x['lam'].values()):.1f} & {x['r']['Kimpn']:.1f} & {x['r']['LRimpn']:.1f} & {x['ba'][0]:.1f} & ${x['gap_tuned']:+.1f}$ & ${x['fixed']:+.1f}$" + r"\\")
         if x["kind"] == "real" and x["name"] == REAL[-1][0]:
             L.append(r"\midrule")
     L += [r"\bottomrule", r"\end{tabular}", r"\end{table}"]
@@ -451,93 +468,105 @@ def table_tuned(B):
 def stats_eswa(B):
     out = []
     def macro(name, val): out.append(rf"\newcommand{{\{name}}}{{{val}}}")
-    R = tuned_rows(B); lo = [x for x in R if x["hub_cov"] < 0.9]; hi = [x for x in R if x["hub_cov"] >= 0.9]
-    macro("kRangeMax", f"{max(max(x['kk'].values()) - min(x['kk'].values()) for x in R):.1f}")
-    macro("tunedLowLo", f"{min(x['gap_tuned'] for x in lo):.1f}"); macro("tunedLowHi", f"{max(x['gap_tuned'] for x in lo):.1f}")
-    macro("tunedHighLo", f"${min(x['gap_tuned'] for x in hi):+.1f}$"); macro("tunedHighHi", f"${max(x['gap_tuned'] for x in hi):+.1f}$")
-    macro("fixedLowLo", f"${min(x['fixed'] for x in lo):+.1f}$"); macro("fixedLowHi", f"${max(x['fixed'] for x in lo):+.1f}$")
-    macro("fixedHighLo", f"${min(x['fixed'] for x in hi):+.1f}$"); macro("fixedHighHi", f"${max(x['fixed'] for x in hi):+.1f}$")
-    macro("nLowTunedPos", sum(x["gap_tuned"] > 0 for x in lo)); macro("nLowFixedPos", sum(x["fixed"] > 0 for x in lo))
-    macro("lrLamGainMax", f"{max(max(x['lam'].values()) - x['lr'] for x in R):.1f}")
-    macro("gapHighAbs", f"{max(abs(x['gap']) for x in hi):.1f}")
+    sg = lambda v: f"${v:+.1f}$"; f1_ = lambda v: f"{v:.1f}"
+    R = tuned_rows(B); lo = [x for x in R if x["hub_cov"] < 0.9]; X = rows_all(B); real = {x["name"]: x for x in X if x["kind"] == "real"}; RB = [x for x in X if x["kind"] == "bench"]
+    macro("kRangeMax", f1_(max(max(x["kk"].values()) - min(x["kk"].values()) for x in R))); macro("fixedLowLo", sg(min(x["fixed"] for x in lo))); macro("fixedLowHi", sg(max(x["fixed"] for x in lo))); macro("nLowFixedPos", sum(x["fixed"] > 0 for x in lo))
     from .results import load as L_
     ER = L_(B / "eswa/edge_resid.jsonl")
     med = {k: [float(np.median([r[k] for r in ER if r["data"] == g and r["topology"] == "natural"])) for g, _ in REAL] for k in ("res", "res_perm", "res_ls")}
     for k, kn in (("res", "Proc"), ("res_perm", "Perm"), ("res_ls", "Lin")):
         macro(f"resid{kn}Lo", f"{min(med[k]):.2f}"); macro(f"resid{kn}Hi", f"{max(med[k]):.2f}")
-    _, res = table_regret(B)
-    mx = sorted((t[5], t[1], t[2]) for t in res if t[5] == t[5])
-    assert mx[0][2] == "L1", mx[:3]
-    macro("lOneMax", f"{mx[0][0]:.1f}"); macro("nextMax", f"{mx[1][0]:.1f}"); macro("nextName", mx[1][1].replace("$k$", "$k$"))
-    macro("thirdMax", f"{mx[2][0]:.1f}"); macro("nOverTen", sum(t[0] > 10 for t in mx[1:])); macro("nMethodsReal", len(mx))
-    assert mx[1][2] == "LRimp" and all(t[0] > 10 for t in mx[2:]), mx[:3]
-    _, res_a = table_regret(B, "acc")
-    ma = sorted((t[5], t[1], t[2]) for t in res_a if t[5] == t[5])
-    assert [t[2] for t in ma[:3]] == ["LRimp", "L1", "ALw"] and all(t[0] > 10 for t in ma[3:]), ma[:4]
-    assert max(mx[1][0], ma[1][0]) < 8, (mx[:2], ma[:2])
-    macro("accLrMax", f"{ma[0][0]:.1f}"); macro("accLinMax", f"{ma[1][0]:.1f}"); macro("accThirdMax", f"{ma[2][0]:.1f}")
-    Sa = FA.real_settings(B, "acc"); Va = {g: Sa[("real", g)][0] for g, _ in REAL}
-    sfa = {n: max(v for v in Va[g].values() if v == v) - Va[g]["L1"] for g, n in REAL}
-    macro("accLinWhere", max(sfa, key=sfa.get).replace(" ", "~"))
-    SRC = json.load(open(B / "eswa/c007_summary.json"))
+    for q, t in (("nmi", ""), ("acc", "Acc"), ("ari", "Ari")):
+        mx = sorted((r[5], r[2], r[4]) for r in regret(B, q) if r[5] == r[5]); D = {m: (v, mu) for v, m, mu in mx}; print("shortfall", q, [(m, round(v, 1), round(mu, 1)) for v, m, mu in mx[:5]])
+        macro(f"sfLr{t}", f1_(D["LRimpn"][0])); macro(f"sfLin{t}", f1_(D["L1"][0])); macro(f"sfLrNs{t}", f1_(D["LRimp"][0])); macro(f"sfLrMean{t}", f1_(D["LRimpn"][1])); macro(f"sfLinMean{t}", f1_(D["L1"][1])); macro(f"sfThird{t}", f1_([v for v, m, _ in mx if m not in ("LRimpn", "L1")][0]))
+        assert {mx[0][1], mx[1][1]} == {"LRimpn", "L1"}, mx[:3]
+    assert next(m for v, m, _ in sorted((r[5], r[2], r[4]) for r in regret(B) if r[5] == r[5])) == "LRimpn"
+    macro("nMethodsReal", len({r[2] for r in regret(B)}))
     for g, t in (("cortex_stage2", "Six"), ("cortex_stage2_no3c", "Five")):
-        for k, kn in (("patchseq", "Patch"), ("methylome", "Meth"), ("all", "All")):
-            macro(f"srcGap{kn}{t}", f"{SRC[g]['gap'][k]['gap']:.1f}")
-    for x in R:
-        if x["name"] in ("cortex_stage2", "cortex_stage2_no3c"):
-            t = "Six" if x["name"] == "cortex_stage2" else "Five"
-            macro(f"lrCortex{t}", f"{x['lr']:.1f}"); macro(f"gapCortex{t}", f"{x['gap']:.1f}")
-    RB = [x for x in rows_all(B) if x["kind"] == "bench"]
-    macro("gapBenchLo", f"{min(x['gap'] for x in RB):.1f}"); macro("gapBenchHi", f"{max(x['gap'] for x in RB):.1f}")
-    macro("nBenchLinLeads", sum(x["r"]["L1"] > x["bi"][0] for x in RB)); macro("nBench", len(RB))
+        for m, k in (("Lr", "LRimp"), ("LrStep", "LRimpn"), ("Knn", "Kimp"), ("KnnStep", "Kimpn"), ("Al", real[g]["ba"][1]), ("Lin", "L1")): macro(f"cx{m}{t}", f1_(real[g]["r"][k]))
+    U = rule_rows(B)
+    for kind, t in (("real", "Real"), ("bench", "Bench")):
+        T_ = [x for x in X if x["kind"] == kind and (kind, x["name"]) in U]
+        for nm, fn in (("Lin", lambda x: x["r"]["L1"]), ("Lr", lambda x: x["r"]["LRimpn"]), ("Rule", lambda x: U[x["kind"], x["name"]][1])): v = [max(x["ba"][0], x["bi"][0]) - fn(x) for x in T_]; macro(f"fx{t}{nm}", f1_(np.mean(v))); macro(f"fx{t}{nm}Max", f1_(max(v)))
+    stepr = {(k, g): x["r"][k + "n"] - x["r"][k] for g, x in real.items() for k in ("Kimp", "LRimp")}
+    oth = [g for g in real if not g.startswith("cortex")]; macro("stepOtherLo", sg(min(stepr[k, g] for k in ("Kimp", "LRimp") for g in oth))); macro("stepOtherHi", sg(max(stepr[k, g] for k in ("Kimp", "LRimp") for g in oth)))
+    SRC = json.load(open(B / "r1/source_summary.json"))
+    for g, t in (("cortex_stage2", "Six"), ("cortex_stage2_no3c", "Five")):
+        for k, kn in (("patchseq", "Patch"), ("methylome", "Meth")):
+            macro(f"srcGap{kn}{t}", sg(SRC[g]["gap"][k]["gap"])); macro(f"srcGap{kn}{t}Ns", sg(SRC[g]["gap"][k]["gap_nostep"]))
+    macro("gapBenchLo", sg(min(x["gap"] for x in RB))); macro("gapBenchHi", sg(max(x["gap"] for x in RB))); macro("nBenchPos", sum(x["gap"] > 0 for x in RB)); macro("nBenchLinLeads", sum(x["r"]["L1"] > max(x["r"][k] for k in UIMPUTE + ("Aimp", "RecFormer") if x["r"].get(k, float("nan")) == x["r"].get(k, float("nan"))) for x in RB)); macro("nBench", len(RB))
+    b7 = next(x for x in RB if x["name"] == "caltech101_7_chain"); assert b7["gap"] < 0 and all(x["gap"] > 0 for x in RB if x is not b7), "alignment leads on every benchmark cell but the Caltech101-7 chain"
+    stepb = [x["r"][k + "n"] - x["r"][k] for x in RB for k in ("Kimp", "LRimp")]; macro("stepBenchLo", sg(min(stepb))); macro("stepBenchHi", sg(max(stepb)))
     hwt = [x for x in RB if x["name"] == "handwritten_thin05"][0]
-    macro("gapHWthin", f"{hwt['gap']:.1f}"); macro("gapHWthinNoWP", f"{max(hwt['r'][k] for k in FA.ALIGN if k != 'Cwp' and hwt['r'].get(k, float('nan')) == hwt['r'].get(k, float('nan'))) - hwt['bi'][0]:.1f}")
-    lo_all = [x for x in rows_all(B) if x["kind"] in ("real", "bench") and x["hub_cov"] < 0.9]
-    macro("nLowPos", sum(x["gap"] > 0 for x in lo_all))
+    macro("gapHWthin", f1_(hwt["gap"])); macro("gapHWthinNoWP", f1_(max(hwt["r"][k] for k in FA.ALIGN if k != "Cwp" and hwt["r"].get(k, float("nan")) == hwt["r"].get(k, float("nan"))) - hwt["bi"][0]))
     _, SH, _ = star_rows(B)
     for r in SH:
         t = {"HandWritten": "HW", "Caltech101-7": "CalSeven", "Caltech101-20": "CalTwenty"}[r["dataset"]]
-        macro(f"starChain{t}", f"{r['chain']['gap']:.1f}"); macro(f"starChg{t}", f"{r['gap_drop']:.1f}"); macro(f"starP{t}", f"{r['p']:.3f}")
-        macro(f"starHubGap{t}", f"${r['star']['gap']:+.1f}$")
-    S_ = FA.real_settings(B); V = {g: S_[("real", g)][0] for g, _ in REAL}
-    sf = {n: max(v for v in V[g].values() if v == v) - V[g]["LRimp"] for g, n in REAL}
-    macro("lrMaxWhere", max(sf, key=sf.get).replace(" ", "~"))
-    if not (B / "eswa/time.jsonl").exists():
-        return out
-    T = [r for r in L_(B / "eswa/time.jsonl") if r["exit"] == 0]
+        macro(f"starChain{t}", sg(r["chain"]["gap"])); macro(f"starChg{t}", sg(-r["gap_drop"])); macro(f"starP{t}", f"{r['p']:.3f}"); macro(f"starHubGap{t}", sg(r["star"]["gap"]))
+    T = [r for r in times(B) if r["exit"] == 0]; tm = {(r["method"], r["setting"]): r["seconds"] for r in T}; DEEP = ("RecFormer", "FreeCSL", "DVIMC", "GHICMC")
     def rng_(ms, tag):
-        v = [r["seconds"] for r in T if r["method"] in ms]
-        fmt = lambda x: f"{x:.0f}" if x >= 10 else f"{x:.1f}"
-        if not v:
-            macro(f"time{tag}Lo", "??"); macro(f"time{tag}Hi", "??"); return
-        macro(f"time{tag}Lo", fmt(min(v))); macro(f"time{tag}Hi", fmt(max(v)))
-    for ms, tag in ((("L1",), "Lin"), (("Diag",), "Diag"), (("Kimp",), "Knn"), (("LRimp",), "Lr"), (("StabMap",), "Stab"),
-                    (("A", "C", "ALw", "Aimp"), "Host"), (("RecFormer", "FreeCSL", "DVIMC", "GHICMC"), "Deep"), (("Cwp",), "Wp")):
+        v = [r["seconds"] for r in T if r["method"] in ms]; macro(f"time{tag}Lo", secs(min(v))); macro(f"time{tag}Hi", secs(max(v)))
+    for ms, tag in ((("L1",), "Lin"), (("Diag",), "Diag"), (("Kimp", "Kimpn"), "Knn"), (("LRimp", "LRimpn"), "Lr"), (("LRimpn",), "LrStep"), (("StabMap",), "Stab"), (("A", "C", "ALw", "Aimp"), "Host"), (DEEP, "Deep"), (("Cwp",), "Wp")):
         rng_(ms, tag)
+    q_ = [tm["LRimpn", g] / tm["L1", g] for g, _ in REAL]; macro("timeRatioLo", f"{min(q_):.0f}"); macro("timeRatioHi", f"{max(q_):.0f}"); macro("timeStepMax", f"{max(tm[m + 'n', g] - tm[m, g] for m in ('Kimp', 'LRimp') for g, _ in REAL):.1f}")
+    two = lambda x: f"{float(f'{x:.2g}'):.0f}"
+    for ms, tag in ((DEEP, "Deep"), (("C", "ALw"), "Host"), (("StabMap",), "Stab")):
+        q_ = [x / tm["L1", g] for (m, g), x in tm.items() if m in ms]; macro(f"time{tag}RatioLo", two(min(q_))); macro(f"time{tag}RatioHi", two(max(q_)))
+        if tag == "Deep": macro("timeDeepTimes", 50); assert min(q_) > 50, min(q_)
+    tot = {}; sh = {}
+    for r in clean(B): sh.setdefault((r["method"], r["setting"]), []).append(r)
+    sh = {k: v for k, v in sh.items() if len(v) > 1}; assert len(sh) == 72 and all(len(v) == 3 for v in sh.values())
+    for v in sh.values():
+        for k, r in enumerate(sorted(v, key=lambda r: r["start"])): tot[k] = tot.get(k, 0) + r["seconds"]
+    macro("timeDrift", f"{100 * (max(tot.values()) / min(tot.values()) - 1):.1f}"); assert max(tot.values()) < 1.15 * min(tot.values()), tot
+    dev = {k: max(abs(r["seconds"] - tm[k]) for r in v) for k, v in sh.items()}; macro("timeDevRel", f"{100 * max(x / tm[k] for k, x in dev.items()):.0f}"); macro("timeDevLin", f"{max(x for (m, _), x in dev.items() if m == 'L1'):.1f}")
+    old = {(r["method"], r["setting"]): r["seconds"] for r in L_time(B / "eswa/time.jsonl") if r["exit"] == 0 and (r["method"], r["setting"]) not in OOM}
+    q_ = [x / old["L1", g] for (m, g), x in old.items() if m in DEEP]; macro("timeOldDeepRatioLo", two(min(q_))); assert 50 < min(q_) < min(tm[k] / tm["L1", k[1]] for k in tm if k[0] in DEEP)
+    assert sum(old[k] for k in old if k in tm and k[0] != "LRimp") > 1.2 * sum(tm[k] for k in old if k in tm and k[0] != "LRimp")
+    for ms, tag in ((("RecFormer", "FreeCSL", "DVIMC", "GHICMC"), "Net"), (("S", "ALw"), "Hst")):
+        d_ = [real[g]["r"]["L1"] - max(x for k in ms if (x := real[g]["r"].get(k, float("nan"))) == x) for g, _ in REAL]; up = [x for x in d_ if x > 0]; dn = [-x for x in d_ if x <= 0]
+        macro(f"lin{tag}UpLo", f1_(min(up))); macro(f"lin{tag}UpHi", f1_(max(up))); macro(f"lin{tag}DnLo", f1_(min(dn))); macro(f"lin{tag}DnHi", f1_(max(dn))); assert len(up) == len(dn) == 3, d_
     macro("gpuLinMax", f"{max((r['peak_gpu_gb'] for r in T if r['method'] == 'L1'), default=float('nan')):.1f}")
-    assert all(r["peak_gpu_gb"] == 0 for r in T if r["method"] in ("Diag", "L1", "Kimp", "StabMap"))
+    assert all(r["peak_gpu_gb"] == 0 for r in T if r["method"] in ("Diag", "L1", "Kimp", "Kimpn", "StabMap"))
     return out
 
 
-def table_time(B):
+def L_time(p):
     from .results import load as L_
-    T = {(r["method"], r["setting"]): r for r in L_(B / "eswa/time.jsonl")}
-    cols = [g for g, _ in REAL]
+    return L_(p)
+
+
+def clean(B):
+    return [r for r in L_time(B / "r1/time_all.jsonl") if not r["other_gpu"] and r["other_cpu"] <= 2 and (r["method"], r["setting"]) not in OOM]
+
+
+def times(B):
+    D = {}
+    for r in clean(B): D.setdefault((r["method"], r["setting"]), []).append(r)
+    return [{"method": m, "setting": g, "exit": max((abs(r["exit"]) for r in v)), "seconds": float(np.median([r["seconds"] for r in v])), "peak_rss_gb": max(r["peak_rss_gb"] for r in v), "peak_gpu_gb": max(r["peak_gpu_gb"] for r in v)} for (m, g), v in D.items()]
+
+
+def secs(x):
+    return f"{x:.0f}" if x >= 9.95 else f"{x:.1f}"
+
+
+def table_time(B):
+    cols = [g for g, _ in REAL]; T = {(r["method"], r["setting"]): r for r in times(B)}
     L = [r"\begin{table}[!htbp]",
-         r"\caption{Cost of one run (seed 0) on one A100 GPU with 8 CPU threads, one job at a time: wall-clock seconds of the whole run (loading, preprocessing, fitting and clustering) on every real setting, and the largest peak host memory (RSS) and GPU memory over the settings. Joint WP ran single-threaded, as in its main runs; --: not run; OOM: out of memory.}",
+         r"\caption{Cost of one run (seed 0) on one A100 GPU with eight CPU threads: wall-clock seconds of the whole run (loading, preprocessing, fitting and clustering) on every real setting, and the largest peak memory of the host (RSS) and of the GPU over the settings. All methods were timed in one session, one job at a time. The published deep methods and joint WP were run once, all others three times (median). The rows with the fusion step run both versions of the clustering. Joint WP ran single-threaded, as in its main runs. --: not run; OOM: out of memory.}",
          r"\label{tab:time}", r"\centering\footnotesize\setlength{\tabcolsep}{2.5pt}", r"\begin{tabular}{l " + "r" * len(cols) + " rr}", r"\toprule",
          r" & \multicolumn{" + str(len(cols)) + r"}{c}{seconds} & \multicolumn{2}{c}{peak GB}\\", r"\cmidrule(lr){2-" + str(1 + len(cols)) + r"}\cmidrule(lr){" + str(2 + len(cols)) + "-" + str(3 + len(cols)) + "}",
          "Method & " + " & ".join(n for _, n in REAL) + r" & host & GPU\\", r"\midrule"]
-    for fam, rows in [("Label-free diagnostics", [("Graph, hub coverage, imputability", "Diag")])] + ROWS:
+    for fam, rows in [("Label-free diagnostics", [("Graph, hub coverage, predictability", "Diag")])] + list(ROWS):
         L.append(r"\multicolumn{" + str(3 + len(cols)) + r"}{l}{\textit{" + fam + "}}" + r"\\")
         for name, v in rows:
-            cells = []; rss = []; gpu = []
+            cells = []; ok = []
             for g in cols:
-                r = T.get((v if v != "S" else "C", g))
-                if (v, g) in OOM: cells.append("OOM"); continue
-                if r is None or r["exit"] != 0: cells.append("--"); continue
-                cells.append(f"{r['seconds']:.0f}" if r["seconds"] >= 10 else f"{r['seconds']:.1f}"); rss.append(r["peak_rss_gb"]); gpu.append(r["peak_gpu_gb"])
-            L.append(r"\hspace{0.6em}" + name + " & " + " & ".join(cells) + (f" & {max(rss):.1f} & {max(gpu):.1f}" if rss else " & -- & --") + r"\\")
+                r = T.get(("C" if v == "S" else v, g))
+                if (v, g) in OOM: cells.append("OOM")
+                elif r is None: cells.append("--")
+                else: assert r["exit"] == 0, (v, g); cells.append(secs(r["seconds"])); ok.append(r)
+            L.append(r"\hspace{0.6em}" + name + " & " + " & ".join(cells) + (f" & {max(r['peak_rss_gb'] for r in ok):.1f} & {max(r['peak_gpu_gb'] for r in ok):.1f}" if ok else " & -- & --") + r"\\")
         L.append(r"\midrule")
     L[-1] = r"\bottomrule"
     L += [r"\end{tabular}", r"\end{table}"]
@@ -566,7 +595,7 @@ def table_resid(B):
 
 
 def table_source(B):
-    S = json.load(open(B / "eswa/c007_summary.json"))
+    S = json.load(open(B / "r1/source_summary.json"))
     gs = [("cortex_stage2_no3c", "Cortex 5"), ("cortex_stage2", "Cortex 6")]; subs = [("all", "all"), ("patchseq", "Patch-seq"), ("methylome", "methylome")]
     L = [r"\begin{table}[!htbp]",
          r"\caption{The cortex graphs scored by source (NMI $\times100$; every method clusters all 2\,697 neurons, rerun with saved labels: ten seeds, five for the published deep methods). All: every neuron; Patch-seq: the 709 Patch-seq neurons, whose labels come from a transcriptomic taxonomy; methylome: the 1\,988 snmCAT and snm3C nuclei, whose labels are methylome clusters. The rerun reproduces Table~\ref*{M-tab:realnmi} of the main paper on all neurons except for the host on imputed views, whose main run used another GPU. Bottom: best alignment minus best imputation within each subset.}",
@@ -593,7 +622,7 @@ def main():
     a = ap.parse_args()
     for fn, L in (("table_real_nmi.tex", table_real(a.build, "nmi")), ("table_real_acc.tex", table_real(a.build, "acc")),
                   ("table_gap.tex", table_gap(a.build)), ("table_benchfam.tex", table_benchfam(a.build)), ("table_benchfam_acc.tex", table_benchfam(a.build, "acc")),
-                  ("table_regret.tex", table_regret(a.build)[0]), ("table_grid1.tex", table_grid(a.build, ["complete", "random-2", "star", "ring"], "tab:grid", "1")), ("table_grid2.tex", table_grid(a.build, ["chain", "two-comp", "thin05"], "tab:grid2", "2")), ("table_shift.tex", table_shift(a.build)), ("stats.tex", stats(a.build)), ("table_aw.tex", table_aw(a.build)), ("table_star.tex", table_star(a.build)),
+                  ("table_regret.tex", table_regret(a.build)), ("table_grid1.tex", table_grid(a.build, ["complete", "random-2", "star", "ring"], "tab:grid", "1")), ("table_grid2.tex", table_grid(a.build, ["chain", "two-comp", "thin05"], "tab:grid2", "2")), ("table_shift.tex", table_shift(a.build)), ("stats.tex", stats(a.build)), ("table_aw.tex", table_aw(a.build)), ("table_star.tex", table_star(a.build)),
                   ("table_tuned.tex", table_tuned(a.build)), ("stats_eswa.tex", stats_eswa(a.build)), ("table_time.tex", table_time(a.build)),
                   ("table_resid.tex", table_resid(a.build)), ("table_source.tex", table_source(a.build))):
         (a.sections / fn).write_text("\n".join(L) + "\n"); print("wrote", fn)

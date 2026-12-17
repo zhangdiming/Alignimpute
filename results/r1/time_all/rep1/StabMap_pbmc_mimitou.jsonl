@@ -1,0 +1,1 @@
+{"data": "data/pbmc_mimitou.npz", "topology": "natural", "mask_seed": 0, "method": "StabMap[all_noscale]", "kmeans_on": "l2", "seed": 0, "dim": 100, "n_scored": 17055, "n": 17055, "far_cell": 1.0, "acc": 0.5772500732922896, "nmi": 0.47096280692407305, "ari": 0.3011449686940396}

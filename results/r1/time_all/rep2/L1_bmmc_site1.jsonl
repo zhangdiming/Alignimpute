@@ -1,0 +1,1 @@
+{"data": "bmmc_site1", "topology": "natural", "seed": 0, "method": "L1", "d": 32, "p": 50, "ridge": 0.1, "std": false, "whiten": false, "tag": "", "acc": 0.48115, "nmi": 0.6337192390308369, "ari": 0.40580087015057914, "n_edges": 2, "n_components": 1}

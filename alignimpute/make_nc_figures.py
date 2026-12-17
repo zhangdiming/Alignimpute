@@ -10,7 +10,7 @@ import matplotlib.pyplot as plt
 import numpy as np
 
 from . import family_analysis as FA
-from .make_nc_tables import REAL, REAL_CANON, ROWS, rows_all
+from .make_nc_tables import REAL, REAL_CANON, ROWS, rows_all, times
 
 from .style import BLUE, ORANGE, GREEN, GREY, INK, RED
 C = {"Alignment": BLUE, "Imputation": ORANGE, "Deep IMVC": GREEN, "No graph alignment": GREY}
@@ -57,7 +57,7 @@ def fig_real(B, out):
         for fam, mname, v in methods:
             if V[g].get(v, float("nan")) == V[g].get(v, float("nan")):
                 CI[(g, v)] = ci(RAW[("real", g)][0].get(v, {}))
-    fig, axs = plt.subplots(1, 6, figsize=(W, 3.5), sharey=True)
+    fig, axs = plt.subplots(1, 6, figsize=(W, 3.8), sharey=True)
     y = np.arange(len(methods))[::-1]
     for ax, (g, name) in zip(axs, REAL):
         best = max(x for x in V[g].values() if x == x)
@@ -97,7 +97,7 @@ def fig_gap(B, out):
         if x["kind"] == "real" and x["name"] in off:
             axs[0].annotate(lab[x["name"]], (x["hub_cov"], x["ugap"]), xytext=off[x["name"]], textcoords="offset points", fontsize=6.5, color=INK, ha="right",
                             arrowprops=dict(arrowstyle="-", color=INK2, lw=0.5, shrinkA=0, shrinkB=2))
-    axs[0].set_ylabel("best of three alignment methods −\nbest of two imputation methods\n(NMI points)")
+    axs[0].set_ylabel("best of three alignment methods −\nbest of kNN and low-rank\nimputation (NMI points)")
     axs[1].legend(frameon=False, fontsize=7, loc="upper left")
     fig.tight_layout(w_pad=1.0); fig.savefig(out / "gap_hub.pdf", bbox_inches="tight"); plt.close(fig)
 
@@ -114,7 +114,7 @@ def fig_shortfall(B, out):
     M = np.array([r[1] + [r[2]] for r in rows])
     from matplotlib.colors import LinearSegmentedColormap
     cmap = LinearSegmentedColormap.from_list("red", ["#fdf4f3", "#efb4ae", RED, "#6e1414"]); cmap.set_bad("#ffffff")
-    fig, ax = plt.subplots(figsize=(W, 3.5))
+    fig, ax = plt.subplots(figsize=(W, 3.9))
     ax.imshow(np.ma.masked_invalid(M), cmap=cmap, vmin=0, vmax=80, aspect="auto")
     for i in range(M.shape[0]):
         for j in range(M.shape[1]):
@@ -165,10 +165,10 @@ def fig_pitfalls(B, out):
 
 
 def fig_bench(B, out):
-    from .results import old_baselines
+    from .make_nc_tables import old_baselines
     S = FA.bench_settings(B); O = old_baselines(B, "nmi")
     rows = [("No graph alignment", [("Unaligned consensus", "PCAcat"), ("Contrastive host", "A")]),
-            ("Imputation", [("kNN imputation + k-means", "Kimp"), ("Low-rank imputation + k-means", "LRimp"), ("Host on imputed views", "Aimp"), ("RecFormer", "RecFormer")]),
+            ("Imputation", [("kNN imputation + k-means", "Kimp"), ("kNN imputation + fusion step", "Kimpn"), ("Low-rank imputation + k-means", "LRimp"), ("Low-rank imputation + fusion step", "LRimpn"), ("Host on imputed views", "Aimp"), ("RecFormer", "RecFormer")]),
             ("Deep IMVC", [("MVP", "MVP"), ("CPSPAN", "CPSPAN"), ("CPM-Nets", "CPM-Nets"), ("DIMVC", "DIMVC"), ("TreeEIC", "TreeEIC"),
                            ("FreeCSL", "FreeCSL"), ("DVIMC", "DVIMC"), ("GHICMC", "GHICMC")]),
             ("Alignment", [("StabMap", "StabMap"), ("Joint WP, in loop", "Cwp"), ("Host, in-loop sync.", "S"), ("Linear graph sync.", "L1"),
@@ -180,7 +180,7 @@ def fig_bench(B, out):
         return S[("bench", f"{d}_{t}")][0].get(v, float("nan"))
     cols = [(d, t, f"{n}, {'chain' if t == 'chain' else 'thin edge'}") for d, n in (("handwritten", "HandWritten"), ("caltech101_7", "Caltech101-7"), ("caltech101_20", "Caltech101-20")) for t in ("chain", "thin05")]
     methods = [(fam, name, v) for fam, rs in rows for name, v in rs]
-    fig, axs = plt.subplots(1, 6, figsize=(W, 3.6), sharey=True)
+    fig, axs = plt.subplots(1, 6, figsize=(W, 3.9), sharey=True)
     y = np.arange(len(methods))[::-1]
     for ax, (d, t, title) in zip(axs, cols):
         vals = [val(v, d, t) for _, _, v in methods]; best = max(x for x in vals if x == x)
@@ -198,7 +198,7 @@ def fig_bench(B, out):
 
 
 def fig_star(B, out):
-    S0 = json.load(open(B / "star/summary.json")); SH = json.load(open(B / "star_hub/summary.json")); H = json.load(open(B / "star_hub/hub_choice.json"))
+    S0 = json.load(open(B / "star/summary_r1.json")); SH = json.load(open(B / "star_hub/summary_r1.json")); H = json.load(open(B / "star_hub/hub_choice.json"))
     keys = {"HandWritten": "handwritten", "Caltech101-7": "caltech101_7", "Caltech101-20": "caltech101_20"}
     ds = [r["dataset"] for r in S0]
     series = [("chain (no hub)", [r["chain"]["gap"] for r in S0], GREY, None),
@@ -217,8 +217,31 @@ def fig_star(B, out):
     fig.tight_layout(); fig.savefig(out / "star_gap.pdf", bbox_inches="tight"); plt.close(fig)
 
 
+def fig_time(B, out):
+    S = FA.real_settings(B); T = {(r["method"], r["setting"]): r["seconds"] for r in times(B) if r["exit"] == 0}
+    trained = {"A", "Aimp", "RecFormer", "FreeCSL", "DVIMC", "GHICMC", "Cwp", "S", "ALw"}
+    fig, ax = plt.subplots(2, 3, figsize=(W, 3.85), sharex=True, sharey=True)
+    for a, (g, n) in zip(ax.flat, REAL):
+        V = S["real", g][0]
+        for fam, rows in ROWS:
+            for _, v in rows:
+                x, y = T.get(("C" if v == "S" else v, g)), V.get(v, float("nan"))
+                if x is None or y != y: continue
+                a.scatter(x, y, marker=MK[fam], s=44 if v in ("L1", "LRimpn") else 20, facecolor="#ffffff" if v in trained else C[fam], edgecolor=INK if v in ("L1", "LRimpn") else C[fam] if v in trained else "#ffffff", lw=1 if v in trained or v in ("L1", "LRimpn") else .5, zorder=4 if v in ("L1", "LRimpn") else 3)
+        a.set_xscale("log"); a.set_xlim(.42, 4500); a.set_ylim(0, 100); a.set_xticks([1, 10, 100, 1000], ["1", "10", "100", "1000"]); a.minorticks_off()
+        a.grid(color=GRID, lw=.5); a.set_axisbelow(True); a.set_title(n, loc="left", fontsize=8, pad=3); a.tick_params(labelsize=7)
+    for a in ax[1]: a.set_xlabel("seconds of one run", fontsize=7.5)
+    for a in ax[:, 0]: a.set_ylabel("NMI", fontsize=7.5)
+    h = lambda m, f, e, t, z=4.5: plt.Line2D([], [], ls="", marker=m, ms=z, mfc=f, mec=e, label=t)
+    key = [h("o", BLUE, INK, "linear graph sync.", 6.5), h("s", ORANGE, INK, "low-rank imputation + fusion step", 6.5), h("o", INK2, INK2, "no training"), h("o", "#ffffff", INK2, "trained network")]
+    fig.legend(handles=key, ncol=4, frameon=False, fontsize=6.8, loc="upper center", bbox_to_anchor=(.5, 1.005), handletextpad=.1, columnspacing=1.4)
+    key = [h(MK[f], C[f], C[f], t) for f, t in (("Alignment", "alignment"), ("Imputation", "imputation"), ("Deep IMVC", "deep IMVC"), ("No graph alignment", "no graph alignment"))]
+    fig.legend(handles=key, ncol=4, frameon=False, fontsize=6.8, loc="upper center", bbox_to_anchor=(.5, .965), handletextpad=.1, columnspacing=1.4)
+    fig.tight_layout(rect=(0, 0, 1, .925)); fig.savefig(out / "time_nmi.pdf", bbox_inches="tight"); plt.close(fig)
+
+
 if __name__ == "__main__":
     ap = argparse.ArgumentParser(); ap.add_argument("--build", type=Path, required=True); ap.add_argument("--out", type=Path, required=True)
     a = ap.parse_args(); a.out.mkdir(parents=True, exist_ok=True)
-    for f in (fig_graphs, fig_real, fig_gap, fig_shortfall, fig_pitfalls, fig_bench, fig_star):
+    for f in (fig_graphs, fig_real, fig_gap, fig_shortfall, fig_pitfalls, fig_bench, fig_star, fig_time):
         f(a.build, a.out); print("wrote", f.__name__)

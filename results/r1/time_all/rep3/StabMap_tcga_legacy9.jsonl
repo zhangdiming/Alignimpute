@@ -1,0 +1,1 @@
+{"data": "data/tcga_legacy9.npz", "topology": "natural", "mask_seed": 0, "method": "StabMap[all_noscale]", "kmeans_on": "l2", "seed": 0, "dim": 700, "n_scored": 5096, "n": 5098, "far_cell": 0.10106382978723404, "acc": 0.2774725274725275, "nmi": 0.21086927332923408, "ari": 0.08591530188273372}

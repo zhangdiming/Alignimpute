@@ -1,0 +1,1 @@
+{"data": "tcga_legacy9", "topology": "natural", "seed": 0, "method": "PCAcat", "d": 32, "p": 50, "ridge": 0.1, "std": false, "whiten": false, "tag": "", "acc": 0.5133385641428011, "nmi": 0.45502737461533804, "ari": 0.32583755067652376}

@@ -1,0 +1,1 @@
+{"data": "tcga_pancan", "topology": "natural", "seed": 0, "method": "PCAcat", "d": 32, "p": 50, "ridge": 0.1, "std": false, "whiten": false, "tag": "", "acc": 0.5823407071280016, "nmi": 0.6300123444750144, "ari": 0.47506744052948613}

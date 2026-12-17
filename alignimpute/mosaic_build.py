@@ -84,7 +84,8 @@ COARSE = {
 def bmmc(a):
     import anndata as ad
     C = ad.read_h5ad(a.cite); M = ad.read_h5ad(a.multiome)
-    C = C[C.obs["Site"].astype(str) == a.site].copy(); M = M[M.obs["Site"].astype(str) == a.site].copy()
+    if a.site != "all":
+        C = C[C.obs["Site"].astype(str) == a.site].copy(); M = M[M.obs["Site"].astype(str) == a.site].copy()
     unmapped = sorted(set(C.obs["cell_type"].astype(str)) - set(COARSE)) + sorted(set(M.obs["cell_type"].astype(str)) - set(COARSE))
     cc = C.obs["cell_type"].astype(str).map(COARSE); mc = M.obs["cell_type"].astype(str).map(COARSE)
     keep = sorted(k for k in set(cc.dropna()) & set(mc.dropna()) if (cc == k).sum() >= 50 and (mc == k).sum() >= 50)
@@ -97,13 +98,13 @@ def bmmc(a):
     counts = lambda A: A.layers["counts"] if "counts" in A.layers else A.X
     gC = C.var_names[ft(C) == "GEX"]; gM = M.var_names[ft(M) == "GEX"]; genes = sorted(set(gC) & set(gM))
     XC = counts(C); XM = counts(M)
-    iC = {g: i for i, g in enumerate(C.var_names) if ft(C)[i] == "GEX"}; iM = {g: i for i, g in enumerate(M.var_names) if ft(M)[i] == "GEX"}
+    fC, fM = ft(C), ft(M); iC = {g: i for i, g in enumerate(C.var_names) if fC[i] == "GEX"}; iM = {g: i for i, g in enumerate(M.var_names) if fM[i] == "GEX"}
     rna = sp.vstack([sp.csr_matrix(XC)[:, [iC[g] for g in genes]], sp.csr_matrix(XM)[:, [iM[g] for g in genes]]])
     adt = sp.csr_matrix(XC)[:, np.where(ft(C) == "ADT")[0]]; atac = sp.csr_matrix(XM)[:, np.where(ft(M) == "ATAC")[0]]
     nC, nM = C.n_obs, M.n_obs; n = nC + nM
     out = assemble([(np.arange(n), rna_pcs(rna)), (np.arange(nC), adt_pcs(adt)), (np.arange(nC, n), atac_lsi(atac))], n, 3)
     lab = np.concatenate([cc, mc]); y = np.array([keep.index(c) for c in lab]); src = np.repeat([0, 1], [nC, nM])
-    out.update(y=y, source=src)
+    out.update(y=y, source=src, site=np.concatenate([C.obs["Site"].astype(str).values, M.obs["Site"].astype(str).values]).astype("U8"))
     np.savez_compressed(a.out, **out)
     info = {"views": ["RNA", "ADT", "ATAC"], "classes": keep, "site": a.site, "n_per_source": a.n_per_source, "n": int(n), "n_per_class": np.bincount(y).tolist(),
             "n_cite": int(nC), "n_multiome": int(nM), "unmapped_types": unmapped, "n_genes": len(genes), "n_adt": int(adt.shape[1]), "n_peaks": int(atac.shape[1]),

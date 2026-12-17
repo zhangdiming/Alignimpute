@@ -1,0 +1,1 @@
+{"data": "data/bmmc_site1.npz", "topology": "natural", "mask_seed": 0, "method": "StabMap[all_noscale]", "kmeans_on": "l2", "seed": 0, "dim": 100, "n_scored": 20000, "n": 20000, "far_cell": 0.89765, "acc": 0.5147, "nmi": 0.6588827615979865, "ari": 0.4497860332820321}

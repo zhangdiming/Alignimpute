@@ -12,7 +12,18 @@ from scipy.stats import spearmanr
 from .results import ext_seeds, load, loads, seeds
 
 ALIGN = ["L1", "StabMap", "ALw", "S", "Cwp", "A2"]
-IMPUTE = ["Kimp", "Aimp", "RecFormer", "LRimp"]
+IMPUTE = ["Kimp", "Kimpn", "Aimp", "RecFormer", "LRimp", "LRimpn"]
+KM4 = ("Kimp", "Kimpn", "LRimp", "LRimpn")
+
+
+def filled(B, stem, topo, key="nmi", sub="main"):
+    out = {k: {} for k in KM4}
+    for v, files in (("Kimp", [B / f"r1/norm/{sub}/kimp_{stem}.jsonl"]), ("LRimp", sorted((B / f"r1/norm/{sub}").glob(f"lrimp_{stem}_s[0-9]*.jsonl")))):
+        for f in files:
+            for r in load(f):
+                if r["topology"] == topo: out[v][r["seed"]] = r[key]; out[v + "n"][r["seed"]] = r[key + "_n"]
+    for k, d in out.items(): assert sorted(d) == list(range(10)), (stem, topo, k, sorted(d))
+    return out
 
 
 def mean(xs):
@@ -45,8 +56,7 @@ def real_settings(B, key="nmi", raw=False):
             st = load(B / "bench/stabmap_tcga_pancan.jsonl")
             R2 = loads(B / "ifE/real_tcga_pancan_aimp_s*.jsonl"); r["Aimp"] = agg(seeds(R2, "Aimp", key))
         r["StabMap"] = agg(bys([x for x in st if x["method"] == "StabMap[all_noscale]" and x["kmeans_on"] == "l2"]))
-        r["Kimp"] = agg(bys(load(B / f"bench/kimp_real_{g}.jsonl")))
-        r["LRimp"] = agg(bys(loads(B / f"eswa/lrimp_real_{g}_s*.jsonl")))
+        r.update({k: agg(d) for k, d in filled(B, f"real_{g}", "natural", key).items()})
         for e in ("RecFormer", "FreeCSL", "DVIMC", "GHICMC"):
             x = ext_seeds(B, e, g, "natural", key)
             if not x:
@@ -66,8 +76,7 @@ def bench_settings(B, key="nmi"):
             lin = [x for x in load(B / "opt3/results/lin_bench.jsonl") if x["data"] == d and x["topology"] == t and x["std"] and not x["whiten"] and x["d"] == 32]
             r["L1"] = mean([x[key] for x in lin if x["method"] == "L1"]); r["PCAcat"] = mean([x[key] for x in lin if x["method"] == "PCAcat"])
             r["StabMap"] = mean([x[key] for x in load(B / f"bench/stabmap_{d}_{t}.jsonl") if x["kmeans_on"] == "l2"])
-            r["Kimp"] = mean([x[key] for x in load(B / f"r18_kimp_{d}.jsonl") if x["topology"] == tk])
-            r["LRimp"] = mean([x[key] for x in loads(B / f"eswa/lrimp_bench_{d}_s*.jsonl") if x["topology"] == tk])
+            r.update({k: mean(x) for k, x in filled(B, f"bench_{d}", tk, key).items()})
             r["Aimp"] = mean(seeds(load(B / f"st1/abl_{d}_{ot}_aimp.jsonl"), "Aimp", key))
             W = loads(B / f"st1/abl_{d}_{ot}_wp_s*.jsonl"); r["Cwp"] = mean(seeds(W, "Cwp", key))
             for e in ("RecFormer", "FreeCSL", "DVIMC", "GHICMC"):
@@ -84,11 +93,9 @@ def shift_settings(B, key="nmi"):
             for lv in ("a1", "a03", "s05", "s1", "b03"):
                 R = load(B / f"st2/shift_{d}_{lv}_{top}.jsonl"); W = loads(B / f"st2/shiftwp_{d}_{lv}_{top}_s*.jsonl")
                 A2 = [x for x in load(B / f"st2/a2_shift_{d}_{lv}.jsonl") if x.get("topology") == topo and x.get("variant") == "alaux_A2" and x.get("host") == "A"]
-                K = [x for x in load(B / f"st2/shiftk_{d}_{lv}.jsonl") if x.get("topology") == topo]
                 N = loads(B / f"ifE/shift_{d}_{lv}_{top}_s*.jsonl")
                 r = {"A": mean(seeds(R, "A", key)), "ALw": mean(seeds(N, "ALw", key)), "S": mean(seeds(R, "C" if top == "chain" else "Cthin", key)),
-                     "Cwp": mean(seeds(W, "Cwp", key)), "A2": mean([x[key] for x in A2]), "Kimp": mean([x[key] for x in K]),
-                     "LRimp": mean([x[key] for x in loads(B / f"eswa/lrimp_shift_{d}_{lv}_s*.jsonl") if x["topology"] == topo])}
+                     "Cwp": mean(seeds(W, "Cwp", key)), "A2": mean([x[key] for x in A2]), **{k: mean(x) for k, x in filled(B, f"shift_{d}_{lv}", topo, key).items()}}
                 lin = [x for x in load(B / f"linshift/{d}_{tt}_{lv}.jsonl") if x["method"] == "L1" and x["std"] and not x["whiten"]]
                 assert len(lin) == 10, (d, tt, lv, len(lin))
                 r["L1"] = mean([x[key] for x in lin])

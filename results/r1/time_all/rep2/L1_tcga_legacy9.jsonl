@@ -1,0 +1,1 @@
+{"data": "tcga_legacy9", "topology": "natural", "seed": 0, "method": "L1", "d": 32, "p": 50, "ridge": 0.1, "std": false, "whiten": false, "tag": "", "acc": 0.8817183209101609, "nmi": 0.8721903037061277, "ari": 0.8250117836081652, "n_edges": 34, "n_components": 1}
